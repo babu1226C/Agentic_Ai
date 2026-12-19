@@ -1,0 +1,5 @@
+groq
+langchain-core
+langchain-groq
+python-dotenv
+streamlit
