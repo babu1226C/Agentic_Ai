@@ -1,11 +1,11 @@
-"""Customer support responder: fill the form, click "Send Email", and the agent writes the reply and emails it.
+r"""AI Essay Writing Agent: generate a 200-word essay on any topic, download it, or send it via email.
 
-Run:  streamlit run customer_support_responder.py
+Run:  .\.venv\Scripts\python.exe -m streamlit run agent_to_send_email.py
 
 .env (next to this file):
     GROQ_API_KEY=gsk_...
-    SMTP_USER=you@gmail.com            # the account that SENDS the mail
-    SMTP_PASSWORD=your-app-password    # Gmail: create an "App password" (your normal password won't work)
+    SMTP_USER=you@gmail.com
+    SMTP_PASSWORD=your-app-password
     # optional: SMTP_HOST=smtp.gmail.com  SMTP_PORT=587 (465 also works)  EMAIL_FROM=you@gmail.com
 """
 import os
@@ -17,7 +17,7 @@ from pathlib import Path
 
 import streamlit as st
 from dotenv import load_dotenv
-from langchain.agents import create_agent                      # <- create_agent
+from langchain.agents import create_agent
 from langchain.tools import ToolRuntime, tool
 from langchain_core.prompts import PromptTemplate
 from langchain_groq import ChatGroq
@@ -25,15 +25,13 @@ from langchain_groq import ChatGroq
 load_dotenv(Path(__file__).with_name(".env"), override=True)
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
-# ---------- prompt (same as before; only the missing spaces between the lines were added) ----------
-template = PromptTemplate.from_template(
-    "write a polite, empathetic response to {customer_name} regarding their issue with {product}. "
-    "Their complaint is {complaint}. "
-    "offer a {resolution} and keep the tone {tone}. "
-    "while generating response add our company details as abc.pvtltd and email as abc@example.com"
+essay_template = PromptTemplate.from_template(
+    "Write a clear, well-structured essay on '{topic}' in exactly 200 words "
+    "(including an introduction, body paragraphs, and a conclusion). "
+    "Output ONLY the essay text, with no title, markdown headings, or extra commentary."
 )
 
-# ---------- the email tool ----------
+
 @dataclass
 class Context:
     """Passed in from the frontend on each click. The model never sees or controls it."""
@@ -42,12 +40,12 @@ class Context:
 
 @tool
 def send_email(subject: str, body: str, runtime: ToolRuntime[Context]) -> str:
-    """Send the email to the customer at the address entered in the app. Provide a short subject and the full plain-text body."""
-    to = runtime.context.recipient_email                    
-       # comes from the text box, NOT from the model
+    """Send the essay email to the recipient entered in the app. Provide a short subject and the full plain-text body."""
+    to = runtime.context.recipient_email
     if not EMAIL_RE.fullmatch(to or ""):
-        return "Email NOT sent: the customer email address is not valid."
+        return "Email NOT sent: the recipient email address is not valid."
     try:
+        load_dotenv(Path(__file__).with_name(".env"), override=True)
         host, port = os.getenv("SMTP_HOST", "smtp.gmail.com"), int(os.getenv("SMTP_PORT", "587"))
         user, password = os.getenv("SMTP_USER"), os.getenv("SMTP_PASSWORD")
         if not user or not password:
@@ -61,63 +59,105 @@ def send_email(subject: str, body: str, runtime: ToolRuntime[Context]) -> str:
                 s.send_message(msg)
         else:
             with smtplib.SMTP(host, port, timeout=20) as s:
-                s.starttls() #this method helps us to start titles
+                s.starttls()
                 s.login(user, password)
                 s.send_message(msg)
-    except Exception as e:                                     # report what really happened
+    except Exception as e:
         return f"Email NOT sent: {type(e).__name__}: {e}"
     return f"Email sent to {to}."
 
 
 llm = ChatGroq(
     model="openai/gpt-oss-20b",
-    temperature=0.2,
+    temperature=0.3,
+    max_tokens=1500,
+    reasoning_effort="low",
     max_retries=2,
 )
 
-agent = create_agent(
+email_agent = create_agent(
     model=llm,
     tools=[send_email],
     system_prompt=(
-        "You are a customer support agent for abc.pvtltd. You will receive instructions for a reply to a customer. "
-        "Write the email exactly as instructed, then call send_email AT MOST ONCE with a short subject and the "
-        "full plain-text body. Do NOT retry send_email if it fails. The customer's address is supplied by the app; never ask for it. "
-        "After the tool returns, say in one sentence whether the email was sent."
+        "You send essays by email. Call send_email AT MOST ONCE with the given subject and the exact essay body "
+        "provided by the user. Do NOT alter the essay text and do NOT retry send_email if it fails. "
+        "The recipient's address is supplied by the app; never ask for it."
     ),
     context_schema=Context,
 )
 
 # ---------- frontend ----------
-st.title("Customer support responder")
-customer_name = st.text_input("customer_name", value="priya")
-customer_email = st.text_input("customer_email", value="priya@example.com")
-product = st.text_input("product", value="earbuds")
-complaint = st.text_input("complaint", value="left earbud is not working")
-resolution = st.text_input("resolution", value="need replacement")
-tone = st.text_input("tone", value="reassurance")
+st.set_page_config(page_title="AI Essay Writing Agent", page_icon="📝")
+st.title("📝 AI Essay Writing Agent")
+st.write("Generate a 200-word essay on any topic and send it by email.")
 
-if st.button("Send Email"):
-    if not EMAIL_RE.fullmatch(customer_email.strip()):
-        st.error("Enter a valid customer email address.")
+topic = st.text_input("Enter Topic", value="AGENTIC AI")
+
+if st.button("Generate Essay", type="primary"):
+    if not topic.strip():
+        st.error("Please enter a topic.")
         st.stop()
-    prompt = template.format(customer_name=customer_name, product=product,
-                             complaint=complaint, resolution=resolution, tone=tone)
-    with st.spinner("Writing and sending..."):
+    with st.spinner("Generating essay..."):
         try:
-            result = agent.invoke({"messages": [{"role": "user", "content": prompt}]},
-                                  context=Context(recipient_email=customer_email.strip()))
-        except Exception as e:                                 # e.g. missing GROQ_API_KEY
-            st.error(f"Something went wrong: {e}")
+            prompt = essay_template.format(topic=topic.strip())
+            response = llm.invoke(prompt)
+            generated = (response.content or "").strip()
+            if not generated:
+                st.error("The model returned an empty response. Please click Generate Essay again.")
+                st.stop()
+            st.session_state["essay_topic"] = topic.strip()
+            st.session_state["essay_text"] = generated
+        except Exception as e:
+            st.error(f"Failed to generate essay: {e}")
             st.stop()
 
-    # what the agent actually did: the email it wrote + what the tool returned
-    sent_calls = [c for m in result["messages"] if m.type == "ai" for c in m.tool_calls if c["name"] == "send_email"]
-    tool_results = [m.content for m in result["messages"] if m.type == "tool"]
-    if not sent_calls:
-        st.warning("The agent did not send an email.")
-        st.write(result["messages"][-1].content)
-    else:
+if "essay_text" in st.session_state and st.session_state["essay_text"]:
+    current_topic = st.session_state.get("essay_topic", topic.strip())
+    st.subheader(f"Essay on {current_topic}")
+    essay_text = st.text_area("Generated Essay", key="essay_text", height=280)
+    word_count = len(essay_text.split())
+    st.markdown(f"**Word Count:** {word_count} / 200")
+
+    safe_filename = re.sub(r"[^a-zA-Z0-9_-]+", "_", current_topic).strip("_") or "essay"
+    st.download_button(
+        label="Download Essay",
+        data=essay_text,
+        file_name=f"{safe_filename}_essay.txt",
+        mime="text/plain",
+    )
+
+    st.divider()
+    st.subheader("📧 Send Essay via Email")
+    recipient_email = st.text_input("Recipient Email Address", placeholder="example@gmail.com")
+
+    if st.button("Send Email"):
+        if not EMAIL_RE.fullmatch(recipient_email.strip()):
+            st.error("Enter a valid recipient email address.")
+            st.stop()
+        with st.spinner("Sending email..."):
+            try:
+                result = email_agent.invoke(
+                    {
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"Send this essay via email.\n"
+                                    f"Subject: Essay on {current_topic}\n\n"
+                                    f"Body:\n{essay_text}"
+                                ),
+                            }
+                        ]
+                    },
+                    context=Context(recipient_email=recipient_email.strip()),
+                )
+            except Exception as e:
+                st.error(f"Something went wrong: {e}")
+                st.stop()
+
+        tool_results = [m.content for m in result["messages"] if m.type == "tool"]
         status = tool_results[-1] if tool_results else "Email NOT sent: no result from the email tool."
-        (st.success if status.startswith("Email sent") else st.error)(status)
-        st.subheader(sent_calls[-1]["args"].get("subject", ""))
-        st.text(sent_calls[-1]["args"].get("body", ""))
+        if status.startswith("Email sent"):
+            st.success("Essay sent successfully!")
+        else:
+            st.error(status)
